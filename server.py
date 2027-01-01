@@ -16,7 +16,7 @@ class EngageReq(BaseModel):
     limit: int = 20
 
 class ProbeReq(BaseModel):
-    solver: str = "universal"
+    solver: str = "tiktok_rotate"
     url: str
     sitekey: str = ""
 
