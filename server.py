@@ -10,6 +10,7 @@ CURRENT = {"job": None}
 
 class CreateReq(BaseModel):
     count: int = 1
+    force: bool = False
 
 
 class EngageReq(BaseModel):
@@ -45,8 +46,19 @@ def api_solvers():
 
 @app.post("/api/create")
 def api_create(req: CreateReq):
-    if CURRENT["job"] and not CURRENT["job"].finished:
-        return JSONResponse({"error": "job en curso"}, status_code=409)
+    job = CURRENT["job"]
+    if job and not job.finished:
+        if req.force:
+            job.stop.set()
+            for _ in range(30):
+                if job.finished:
+                    break
+                time.sleep(0.1)
+        if not job.finished:
+            return JSONResponse(
+                {"error": "job en curso", "hint": "activa force o llamá /api/reset"},
+                status_code=409,
+            )
     job = main.start_farm_job("create", {"count": req.count})
     CURRENT["job"] = job
     return {"ok": True}
@@ -93,6 +105,15 @@ def api_probe_views(req: ProbeViewsReq):
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     return main.probe_request(vid, "play_delta")
+
+
+@app.post("/api/reset")
+def api_reset():
+    job = CURRENT["job"]
+    if job:
+        job.stop.set()
+    CURRENT["job"] = None
+    return {"ok": True}
 
 
 @app.get("/api/status")
