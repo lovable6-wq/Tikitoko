@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TikTok Farm — Glass</title>
+<style>
+  :root{
+    --bg:#0a0a0b;--glass:rgba(255,255,255,.06);--glass-strong:rgba(255,255,255,.10);
+    --border:rgba(255,255,255,.12);--text:#f5f5f7;--muted:rgba(245,245,247,.55);
+    --ok:#34d399;--bad:#ff6b81;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;min-height:100%;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Inter",system-ui,sans-serif;background:var(--bg);color:var(--text);overflow-x:hidden}
+  body::before,body::after{content:"";position:fixed;border-radius:50%;filter:blur(90px);opacity:.55;pointer-events:none;z-index:0}
+  body::before{width:520px;height:520px;background:#5b5b66;top:-180px;left:-120px;animation:float1 14s ease-in-out infinite}
+  body::after{width:460px;height:460px;background:#2a2a30;bottom:-160px;right:-120px;animation:float2 18s ease-in-out infinite}
+  @keyframes float1{50%{transform:translate(80px,60px) scale(1.1)}}
+  @keyframes float2{50%{transform:translate(-70px,-50px) scale(1.08)}}
+  .wrap{position:relative;z-index:1;max-width:780px;margin:0 auto;padding:26px 16px 60px}
+  .glass{background:var(--glass);border:1px solid var(--border);border-radius:26px;backdrop-filter:blur(22px) saturate(180%);-webkit-backdrop-filter:blur(22px) saturate(180%);box-shadow:0 8px 32px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.12)}
+  .card{padding:20px;margin-bottom:16px}
+  h1{font-size:25px;margin:0;letter-spacing:-.02em}
+  .sub{color:var(--muted);font-size:13px;margin-top:4px}
+  .tabs{display:flex;gap:4px;padding:4px;border-radius:16px;background:rgba(255,255,255,.04);border:1px solid var(--border);margin:16px 0}
+  .tab{flex:1;padding:10px;border-radius:12px;background:transparent;border:none;color:var(--muted);font-size:13px;font-weight:600;cursor:pointer}
+  .tab.on{background:var(--glass-strong);color:var(--text)}
+  label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:12px 0 6px}
+  input,select{width:100%;padding:13px 15px;border-radius:15px;border:1px solid var(--border);background:rgba(255,255,255,.05);color:var(--text);font-size:15px;outline:none}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .btns{display:flex;gap:10px;margin-top:16px}
+  button{flex:1;padding:14px;border-radius:16px;border:1px solid var(--border);background:linear-gradient(135deg,rgba(168,85,247,.85),rgba(255,42,109,.85));color:#fff;font-size:14px;font-weight:700;cursor:pointer}
+  button.ghost{background:var(--glass-strong);font-weight:500}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:14px}
+  .stat{padding:12px;border-radius:15px;background:rgba(255,255,255,.05);border:1px solid var(--border);text-align:center}
+  .stat .v{font-size:19px;font-weight:700}
+  .stat .k{font-size:10px;color:var(--muted);text-transform:uppercase;margin-top:2px}
+  .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding:6px 12px;border-radius:99px;background:rgba(255,255,255,.05);border:1px solid var(--border)}
+  .dot{width:7px;height:7px;border-radius:50%;background:#555}
+  .dot.on{background:var(--ok);box-shadow:0 0 10px var(--ok)}
+  pre.out{margin-top:12px;padding:12px;border-radius:14px;background:rgba(0,0,0,.45);border:1px solid var(--border);font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#c9c9d4;max-height:260px;overflow:auto;white-space:pre-wrap}
+  .err{color:var(--bad);font-size:12px;margin-top:8px;min-height:16px}
+  .hidden{display:none}
+  @media(max-width:520px){.row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="glass card">
+    <h1>tiktok farm</h1>
+    <div class="sub">cuentas · likes · saves · shares · solvers · proxies</div>
+
+    <div class="tabs">
+      <button class="tab on" data-tab="engage">engagement</button>
+      <button class="tab" data-tab="create">crear cuentas</button>
+      <button class="tab" data-tab="probe">probar solver</button>
+    </div>
+
+    <div id="pane-engage">
+      <label>url del video</label>
+      <input id="videoUrl" placeholder="https://www.tiktok.com/@user/video/123...">
+      <div class="row">
+        <div><label>acción</label>
+          <select id="action">
+            <option value="like">like</option>
+            <option value="save">save (favorito)</option>
+            <option value="share">share</option>
+          </select>
+        </div>
+        <div><label>límite de cuentas</label><input id="limit" type="number" value="20" min="1"></div>
+      </div>
+      <div class="btns">
+        <button id="go">start</button>
+        <button id="stop" class="ghost" disabled>stop</button>
+      </div>
+      <div class="err" id="err"></div>
+    </div>
+
+    <div id="pane-create" class="hidden">
+      <label>cantidad de cuentas</label>
+      <input id="count" type="number" value="3" min="1">
+      <div class="btns">
+        <button id="createGo">crear</button>
+        <button id="createStop" class="ghost" disabled>stop</button>
+      </div>
+      <div class="err" id="createErr"></div>
+    </div>
+
+    <div id="pane-probe" class="hidden">
+      <label>url de prueba (página con captcha)</label>
+      <input id="probeUrl" placeholder="https://example.com/captcha">
+      <div class="row">
+        <div><label>sitekey</label><input id="probeSitekey" placeholder="opcional"></div>
+        <div><label>tipo</label>
+          <select id="probeType">
+            <option value="turnstile">turnstile</option>
+            <option value="recaptcha">recaptcha</option>
+            <option value="hcaptcha">hcaptcha</option>
+          </select>
+        </div>
+      </div>
+      <div class="btns"><button id="probeGo">probar</button></div>
+      <div class="err" id="probeErr"></div>
+      <pre class="out hidden" id="probeOut"></pre>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="v" id="sent">0</div><div class="k">ok</div></div>
+      <div class="stat"><div class="v" id="failed">0</div><div class="k">fail</div></div>
+      <div class="stat"><div class="v" id="accounts">0</div><div class="k">cuentas</div></div>
+    </div>
+
+    <div style="margin-top:12px;display:flex;justify-content:space-between">
+      <span class="pill"><span class="dot" id="dot"></span><span id="lbl">idle</span></span>
+      <span class="pill" id="kindLbl">—</span>
+    </div>
+    <pre class="out" id="logs">(logs)</pre>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let polling = null;
+
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.remove('on'));
+  t.classList.add('on');
+  const target = t.dataset.tab;
+  $('pane-engage').classList.toggle('hidden', target !== 'engage');
+  $('pane-create').classList.toggle('hidden', target !== 'create');
+  $('pane-probe').classList.toggle('hidden', target !== 'probe');
+});
+
+function busy(b){
+  $('go').disabled = b; $('stop').disabled = !b;
+  $('createGo').disabled = b; $('createStop').disabled = !b;
+  $('dot').classList.toggle('on', b);
+  $('lbl').textContent = b ? 'running' : 'idle';
+}
+
+async function poll(){
+  if(polling) clearInterval(polling);
+  polling = setInterval(async () => {
+    try{
+      const r = await fetch('/api/status');
+      const j = await r.json();
+      $('accounts').textContent = j.accounts ?? 0;
+      if(j.sent !== undefined){
+        $('sent').textContent = j.sent;
+        $('failed').textContent = j.failed;
+        $('kindLbl').textContent = j.kind || '—';
+        $('logs').textContent = (j.logs || []).join('\n') || '(sin logs)';
+      }
+      if(!j.active && j.finished){ clearInterval(polling); polling = null; busy(false); }
+    }catch(e){}
+  }, 700);
+}
+
+$('go').onclick = async () => {
+  $('err').textContent = '';
+  const body = {
+    url: $('videoUrl').value.trim(),
+    action: $('action').value,
+    limit: parseInt($('limit').value) || 20
+  };
+  if(!body.url){ $('err').textContent = 'poné una url'; return; }
+  busy(true);
+  const r = await fetch('/api/engage', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j = await r.json();
+  if(!r.ok){ $('err').textContent = j.error || 'error'; busy(false); return; }
+  poll();
+};
+
+$('stop').onclick = async () => { await fetch('/api/stop', {method:'POST'}); };
+
+$('createGo').onclick = async () => {
+  $('createErr').textContent = '';
+  const count = parseInt($('count').value) || 1;
+  busy(true);
+  const r = await fetch('/api/create', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({count})});
+  const j = await r.json();
+  if(!r.ok){ $('createErr').textContent = j.error || 'error'; busy(false); return; }
+  poll();
+};
+$('createStop').onclick = async () => { await fetch('/api/stop', {method:'POST'}); };
+
+$('probeGo').onclick = async () => {
+  $('probeErr').textContent = '';
+  $('probeOut').classList.add('hidden');
+  const url = $('probeUrl').value.trim();
+  if(!url){ $('probeErr').textContent = 'poné una url'; return; }
+  $('probeGo').disabled = true;
+  try{
+    const r = await fetch('/api/probe-solver', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url, sitekey: $('probeSitekey').value, captcha_type: $('probeType').value})});
+    const j = await r.json();
+    $('probeOut').textContent = JSON.stringify(j, null, 2);
+    $('probeOut').classList.remove('hidden');
+  }catch(e){ $('probeErr').textContent = String(e); }
+  $('probeGo').disabled = false;
+};
+
+(async () => {
+  try{
+    const r = await fetch('/api/status');
+    const j = await r.json();
+    $('accounts').textContent = j.accounts ?? 0;
+  }catch(e){}
+})();
+</script>
+</body>
+</html>
