@@ -18,11 +18,27 @@ class EngageReq(BaseModel):
 class ProbeReq(BaseModel):
     solver: str = "tiktok_rotate"
     url: str
-    sitekey: str = ""
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return Path("index.html").read_text(encoding="utf-8")
+    html = Path("index.html").read_text(encoding="utf-8")
+    # Inyectar opciones de solvers dinámicamente sin modificar el archivo en disco
+    solvers = main.get_available_solvers()
+    options = "\n".join(
+        f'<option value="{s["name"]}">{s["label"]}</option>' for s in solvers
+    )
+    # Reemplazar el <select id="probeSolver"> existente
+    import re
+    html = re.sub(
+        r'<select id="probeSolver">.*?</select>',
+        f'<select id="probeSolver">\n{options}\n</select>',
+        html, flags=re.DOTALL
+    )
+    return html
+
+@app.get("/api/solvers")
+def api_solvers():
+    return main.get_available_solvers()
 
 @app.post("/api/create")
 def api_create(req: CreateReq):
@@ -44,7 +60,7 @@ def api_engage(req: EngageReq):
 
 @app.post("/api/probe-solver")
 def api_probe_solver(req: ProbeReq):
-    result = main.probe_solver(req.solver, req.url, req.sitekey)
+    result = main.probe_solver(req.solver, req.url)
     return result
 
 @app.get("/api/status")
