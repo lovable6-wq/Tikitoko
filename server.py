@@ -58,10 +58,7 @@ def api_engage(req: EngageReq):
         return JSONResponse({"error": "job en curso"}, status_code=409)
     if req.action not in ("like", "save", "share"):
         return JSONResponse({"error": "action invalida"}, status_code=400)
-    job = main.start_farm_job(
-        "engage",
-        {"url": req.url, "action": req.action, "limit": req.limit},
-    )
+    job = main.start_farm_job("engage", {"url": req.url, "action": req.action, "limit": req.limit})
     CURRENT["job"] = job
     return {"ok": True}
 
@@ -79,15 +76,12 @@ def api_views(req: ViewsReq):
         vid = main.resolve_video_id(req.url)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=400)
-    job = main.start_farm_job(
-        "views",
-        {
-            "vid": vid,
-            "target": max(1, req.target),
-            "workers": max(1, min(1000, req.workers)),
-            "delta_field": "play_delta",
-        },
-    )
+    job = main.start_farm_job("views", {
+        "vid": vid,
+        "target": max(1, req.target),
+        "workers": max(1, min(1000, req.workers)),
+        "delta_field": "play_delta",
+    })
     CURRENT["job"] = job
     return {"ok": True, "vid": vid}
 
