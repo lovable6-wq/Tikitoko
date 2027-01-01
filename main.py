@@ -29,8 +29,7 @@ except Exception:
 
 ACCOUNTS_CSV = Path("accounts.csv")
 PROXIES_FILE = Path("proxies.txt")
-SOLVER_HTTP_URL = os.getenv("SOLVER_URL", "")
-FALLBACK_DOMAINS = ["fldubai.com", "web-library.net", "mail.tm"]
+FALLBACK_DOMAINS = ["web-library.net", "mail.tm", "inbox.testmail.app"]
 
 HOSTS = [
     "api19.tiktokv.com",
@@ -227,88 +226,179 @@ class ViewSender:
         self.last_ok = bool(r.status_code == 200 and accepted)
         return self.last_ok
 
-class TempMail:
-    BASE = "https://api.mail.tm"
+
+# ── EmailManager: rota mail.tm, Guerrilla, 10minutemail, temp-mail.org ──
+class EmailManager:
     def __init__(self):
-        self.session = requests.Session()
+        self.providers = ["mail.tm", "guerrilla", "10minutemail", "tempmail"]
+        self.idx = 0
         self.address = None
-        self.password = rand_str(16)
-    def _get_domain(self) -> str:
-        for _ in range(3):
-            try:
-                r = self.session.get(f"{self.BASE}/domains", timeout=15)
-                members = (r.json().get("hydra:member") or [])
-                if members: return members[0]["domain"]
-            except Exception:
-                pass
-            time.sleep(2)
-        return random.choice(FALLBACK_DOMAINS)
+        self.token = None
+        self.provider_name = None
+        self._session = requests.Session()
+        self._extra = {}
+
+    def _backoff(self, seconds=6):
+        time.sleep(seconds + random.uniform(0, 3))
+
+    # mail.tm
+    def _create_mail_tm(self):
+        s = requests.Session()
+        domains = s.get("https://api.mail.tm/domains", timeout=15).json().get("hydra:member") or []
+        if not domains:
+            return None, "no_domains"
+        domain = random.choice(domains)["domain"]
+        user = rand_str(10, digits=False).lower()
+        addr = f"{user}@{domain}"
+        pw = rand_str(16)
+        r = s.post("https://api.mail.tm/accounts", json={"address": addr, "password": pw}, timeout=15)
+        if r.status_code == 429:
+            return None, "rate_limited"
+        if r.status_code not in (200, 201):
+            return None, f"http_{r.status_code}"
+        r = s.post("https://api.mail.tm/token", json={"address": addr, "password": pw}, timeout=15)
+        s.headers["Authorization"] = f"Bearer {r.json()['token']}"
+        self._session = s
+        self._extra["mail_tm_base"] = "https://api.mail.tm"
+        return addr, "ok"
+
+    # Guerrilla Mail
+    def _create_guerrilla(self):
+        s = requests.Session()
+        r = s.get("https://api.guerrillamail.com/ajax.php?f=get_email_address&lang=en&site=guerrillamail.com", timeout=15)
+        if not r.ok:
+            return None, f"http_{r.status_code}"
+        data = r.json()
+        addr = data.get("email_addr")
+        sid = data.get("sid_token")
+        if not addr:
+            return None, "no_addr"
+        self._session = s
+        self._extra["guerrilla_sid"] = sid
+        return addr, "ok"
+
+    # 10 Minute Mail (api.10minutemail.com)
+    def _create_10minutemail(self):
+        s = requests.Session()
+        r = s.post("https://api.10minutemail.com/session/address", timeout=15)
+        if r.status_code == 429:
+            return None, "rate_limited"
+        if not r.ok:
+            return None, f"http_{r.status_code}"
+        data = r.json()
+        addr = data.get("address") or data.get("email")
+        if not addr:
+            return None, "no_addr"
+        self._session = s
+        return addr, "ok"
+
+    # temp-mail.org (mob2 gateway, sin API key)
+    def _create_tempmail(self):
+        s = requests.Session()
+        r = s.post("https://mob2.temp-mail.org/mailbox", timeout=15)
+        if r.status_code == 429:
+            return None, "rate_limited"
+        if not r.ok:
+            return None, f"http_{r.status_code}"
+        data = r.json()
+        addr = data.get("mailbox") or data.get("email")
+        if not addr:
+            return None, "no_addr"
+        self._session = s
+        self._extra["tempmail_token"] = data.get("token")
+        return addr, "ok"
+
     def create(self) -> str:
-        domain = self._get_domain()
-        for attempt in range(3):
-            username = rand_str(10 + attempt * 4, digits=False).lower()
-            address = f"{username}@{domain}"
-            r = self.session.post(f"{self.BASE}/accounts", json={"address": address, "password": self.password}, timeout=15)
-            if r.status_code in (200, 201):
-                self.address = address
-                r = self.session.post(f"{self.BASE}/token", json={"address": address, "password": self.password}, timeout=15)
-                self.session.headers["Authorization"] = f"Bearer {r.json()['token']}"
-                return self.address
-            if r.status_code == 422:
-                continue
-            raise RuntimeError(f"mail.tm create failed: {r.status_code} {r.text[:120]}")
-        raise RuntimeError("mail.tm create failed after 3 attempts")
+        for _ in range(len(self.providers)):
+            p = self.providers[self.idx % len(self.providers)]
+            self.idx += 1
+            try:
+                if p == "mail.tm":
+                    addr, status = self._create_mail_tm()
+                elif p == "guerrilla":
+                    addr, status = self._create_guerrilla()
+                elif p == "10minutemail":
+                    addr, status = self._create_10minutemail()
+                elif p == "tempmail":
+                    addr, status = self._create_tempmail()
+                else:
+                    addr, status = None, "unknown"
+            except Exception as e:
+                addr, status = None, str(e)
+
+            if addr:
+                self.address = addr
+                self.provider_name = p
+                return addr
+            if status == "rate_limited":
+                self._backoff()
+        raise RuntimeError("no email provider available")
+
     def wait_code(self, timeout=120) -> Optional[str]:
         start = time.time()
         while time.time() - start < timeout:
             try:
-                r = self.session.get(f"{self.BASE}/messages", timeout=15)
-                for msg in r.json().get("hydra:member", []):
-                    body = self.session.get(f"{self.BASE}/messages/{msg['id']}", timeout=15).json()
-                    text = (body.get("text", "") or "") + (body.get("html", "") or "")
-                    m = re.search(r"\b(\d{6})\b", text)
-                    if m: return m.group(1)
+                if self.provider_name == "mail.tm":
+                    base = self._extra.get("mail_tm_base", "https://api.mail.tm")
+                    r = self._session.get(f"{base}/messages", timeout=15)
+                    for msg in r.json().get("hydra:member", []):
+                        body = self._session.get(f"{base}/messages/{msg['id']}", timeout=15).json()
+                        text = (body.get("text", "") or "") + (body.get("html", "") or "")
+                        m = re.search(r"\b(\d{6})\b", text)
+                        if m: return m.group(1)
+                elif self.provider_name == "guerrilla":
+                    sid = self._extra.get("guerrilla_sid")
+                    r = self._session.get(f"https://api.guerrillamail.com/ajax.php?f=check_email&sid_token={sid}&seq=0", timeout=15)
+                    for msg in r.json().get("list", []):
+                        if msg.get("mail_subject") and "verify" in msg["mail_subject"].lower() or True:
+                            body = self._session.get(f"https://api.guerrillamail.com/ajax.php?f=fetch_email&sid_token={sid}&email_id={msg['mail_id']}", timeout=15).json()
+                            text = body.get("mail_body", "")
+                            m = re.search(r"\b(\d{6})\b", text)
+                            if m: return m.group(1)
+                elif self.provider_name == "10minutemail":
+                    r = self._session.get("https://api.10minutemail.com/messages", timeout=15)
+                    if r.ok:
+                        for msg in r.json():
+                            text = msg.get("body", "") or msg.get("text", "")
+                            m = re.search(r"\b(\d{6})\b", text)
+                            if m: return m.group(1)
+                elif self.provider_name == "tempmail":
+                    token = self._extra.get("tempmail_token")
+                    r = self._session.get(f"https://mob2.temp-mail.org/messages?token={token}", timeout=15)
+                    if r.ok:
+                        for msg in r.json():
+                            text = msg.get("body", "") or msg.get("text", "")
+                            m = re.search(r"\b(\d{6})\b", text)
+                            if m: return m.group(1)
             except Exception:
                 pass
-            time.sleep(3)
+            time.sleep(4)
         return None
 
+
+# ── Solvers de captcha (locales, sin API key ni SOLVER_URL) ────
 async def solve_captcha(page: Page) -> bool:
     if HAS_ROTATE:
         try:
             if await captcha_present(page):
                 solver = RotateCaptchaSolver(attempts=3)
-                if await solver.solve(page): return True
-        except Exception: pass
+                if await solver.solve(page):
+                    return True
+        except Exception:
+            pass
     if HAS_CF:
         try:
             token = turnstile(page.url)
             if token:
                 await page.evaluate("""(t)=>{const el=document.querySelector('input[name="captcha_token"], input[name="cf-turnstile-response"]'); if(el) el.value=t;}""", token)
                 return True
-        except Exception: pass
-    if SOLVER_HTTP_URL:
-        try:
-            r = requests.post(SOLVER_HTTP_URL.rstrip("/") + "/solve-auto", json={"url": page.url}, timeout=90)
-            if r.ok:
-                tok = r.json().get("token")
-                if tok:
-                    await page.evaluate("""(t)=>{const el=document.querySelector('input[name="captcha_token"], input[name="cf-turnstile-response"]'); if(el) el.value=t;}""", tok)
-                    return True
-        except Exception: pass
+        except Exception:
+            pass
     return False
 
 def probe_solver(solver_type: str, url: str, sitekey: str = "") -> Dict:
     token = None; error = None
-    if solver_type == "universal":
-        if not SOLVER_HTTP_URL:
-            return {"ok": False, "token": None, "error": "SOLVER_URL no configurada"}
-        try:
-            r = requests.post(SOLVER_HTTP_URL.rstrip("/") + "/solve-auto", json={"url": url}, timeout=90)
-            if r.ok: token = r.json().get("token")
-            else: error = f"HTTP {r.status_code}"
-        except Exception as e: error = str(e)
-    elif solver_type == "cloudflare":
+    if solver_type == "cloudflare":
         if not HAS_CF:
             return {"ok": False, "token": None, "error": "cloudflare-challenge-solver no instalado"}
         try:
@@ -334,8 +424,9 @@ def probe_solver(solver_type: str, url: str, sitekey: str = "") -> Dict:
             if not solved: error = "captcha no resuelto o no presente"
         except Exception as e: error = str(e)
     else:
-        return {"ok": False, "token": None, "error": "tipo inválido"}
+        return {"ok": False, "token": None, "error": "tipo inválido (usa tiktok_rotate o cloudflare)"}
     return {"ok": bool(token), "token": token, "error": error}
+
 
 async def _launch(pw):
     return await pw.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--disable-blink-features=AutomationControlled"])
@@ -348,7 +439,7 @@ async def create_accounts(job, count: int):
         browser = await _launch(pw)
         for i in range(count):
             if job.stop.is_set(): break
-            tm = TempMail()
+            tm = EmailManager()
             try:
                 email = tm.create()
             except Exception as e:
@@ -362,21 +453,21 @@ async def create_accounts(job, count: int):
             page = await ctx.new_page()
             try:
                 await page.goto("https://www.tiktok.com/signup/phone-or-email/email", wait_until="domcontentloaded", timeout=60000)
-                # Email
-                await page.wait_for_selector('input[type="email"], input[name="email"]', timeout=20000)
-                await page.fill('input[type="email"], input[name="email"]', email)
-                # Password (selector robusto: new-password)
-                await page.wait_for_selector('input[autocomplete="new-password"], input[type="password"], input[name="password"]', timeout=25000)
+                # Forzar "Use email instead" si aparece
+                try:
+                    use_email = await page.wait_for_selector('button:has-text("Use email instead"), a:has-text("Use email instead"), div:has-text("Use email instead")', timeout=6000)
+                    if use_email: await use_email.click(); await page.wait_for_timeout(1500)
+                except Exception: pass
+                await page.wait_for_selector('input[type="email"], input[name="email"], input[autocomplete="email"]', timeout=25000, state="visible")
+                await page.fill('input[type="email"], input[name="email"], input[autocomplete="email"]', email)
+                await page.wait_for_selector('input[autocomplete="new-password"], input[type="password"], input[name="password"]', timeout=25000, state="visible")
                 await page.fill('input[autocomplete="new-password"], input[type="password"], input[name="password"]', password)
-                # Username
                 try:
                     await page.fill('input[name="username"], input[placeholder*="Username"]', username, timeout=5000)
                 except Exception: pass
-                # Fecha
                 selects = await page.query_selector_all("select")
                 if len(selects) >= 3:
                     await selects[0].select_option(str(m)); await selects[1].select_option(str(d)); await selects[2].select_option(str(y))
-                # Captcha
                 if await page.query_selector('iframe[src*="captcha"]') or await page.query_selector('[class*="captcha"]'):
                     solved = await solve_captcha(page)
                     if not solved:
@@ -393,7 +484,7 @@ async def create_accounts(job, count: int):
                 cookies = await ctx.cookies()
                 sid = next((c["value"] for c in cookies if c["name"] == "sessionid"), "")
                 save_account({"email": email, "password": password, "username": username, "sessionid": sid, "created_at": time.strftime("%Y-%m-%d %H:%M:%S")})
-                job.inc("sent"); job.log(f"[{i+1}/{count}] OK {email} sid={'si' if sid else 'no'}")
+                job.inc("sent"); job.log(f"[{i+1}/{count}] OK {email} ({tm.provider_name}) sid={'si' if sid else 'no'}")
             except Exception as e:
                 job.inc("failed"); job.log(f"[{i+1}/{count}] error: {e}")
             finally:
