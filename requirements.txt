@@ -9,4 +9,3 @@ pillow>=10.0.0
 numpy>=1.26.0
 cloudflare-challenge-solver>=1.0.0
 git+https://github.com/AlexandReznik/tiktok-rotate-captcha-solver.git
-git+https://github.com/cecilburger/captcha.git
