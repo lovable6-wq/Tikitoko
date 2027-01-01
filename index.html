@@ -56,10 +56,8 @@
       <button class="tab on" data-tab="engage">engagement</button>
       <button class="tab" data-tab="create">crear cuentas</button>
       <button class="tab" data-tab="probe">probar solver</button>
-      <button class="tab" data-tab="views">views</button>
     </div>
 
-    <!-- ENGAGEMENT -->
     <div id="pane-engage">
       <label>url del video</label>
       <input id="videoUrl" placeholder="https://www.tiktok.com/@user/video/123...">
@@ -80,7 +78,6 @@
       <div class="err" id="err"></div>
     </div>
 
-    <!-- CREAR CUENTAS -->
     <div id="pane-create" class="hidden">
       <label>cantidad de cuentas</label>
       <input id="count" type="number" value="3" min="1">
@@ -91,41 +88,17 @@
       <div class="err" id="createErr"></div>
     </div>
 
-    <!-- PROBAR SOLVER -->
     <div id="pane-probe" class="hidden">
       <label>tipo de solver (locales, sin API key)</label>
       <select id="probeSolver">
         <option value="tiktok_rotate">TikTok Rotate (Playwright local)</option>
         <option value="cloudflare">Cloudflare Turnstile (local)</option>
-        <option value="universal_http">Universal HTTP (hCaptcha/reCAPTCHA/ALTCHA)</option>
-        <option value="thuonga_http">Thuonga Slide (HTTP local)</option>
-        <option value="capsnap">CapSnap OCR (fallback)</option>
-        <option value="stealthhttp">StealthHTTP (identificación)</option>
       </select>
-      <label>url de prueba (página con captcha)</label>
+      <label>url de prueba</label>
       <input id="probeUrl" placeholder="https://example.com/captcha">
       <div class="btns"><button id="probeGo">probar</button></div>
       <div class="err" id="probeErr"></div>
       <pre class="out hidden" id="probeOut"></pre>
-    </div>
-
-    <!-- VIEWS (unsigned legacy) -->
-    <div id="pane-views" class="hidden">
-      <label>url o video id</label>
-      <input id="viewsUrl" placeholder="https://vm.tiktok.com/... o 7xxxxxxxxxxxxxxxx">
-      <div class="row">
-        <div><label>target (views)</label><input id="viewsTarget" type="number" value="100" min="1"></div>
-        <div><label>workers</label><input id="viewsWorkers" type="number" value="100" min="1" max="1000"></div>
-      </div>
-      <div class="btns">
-        <button id="viewsGo">start</button>
-        <button id="viewsStop" class="ghost" disabled>stop</button>
-      </div>
-      <div class="err" id="viewsErr"></div>
-      <div class="row" style="margin-top:14px">
-        <div><label>probe single</label><button id="viewsProbe" class="ghost" style="width:100%">probe 1 request</button></div>
-      </div>
-      <pre class="out hidden" id="viewsProbeOut"></pre>
     </div>
 
     <div class="stats">
@@ -141,7 +114,10 @@
 
     <div class="logbar">
       <span class="lbl">logs</span>
-      <button class="copybtn" id="copyLogs">copiar logs</button>
+      <div style="display:flex;gap:8px">
+        <button class="copybtn" id="resetJob">reset job</button>
+        <button class="copybtn" id="copyLogs">copiar logs</button>
+      </div>
     </div>
     <pre class="out" id="logs">(logs)</pre>
   </div>
@@ -157,13 +133,11 @@ document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   $('pane-engage').classList.toggle('hidden', target !== 'engage');
   $('pane-create').classList.toggle('hidden', target !== 'create');
   $('pane-probe').classList.toggle('hidden', target !== 'probe');
-  $('pane-views').classList.toggle('hidden', target !== 'views');
 });
 
 function busy(b){
   $('go').disabled = b; $('stop').disabled = !b;
   $('createGo').disabled = b; $('createStop').disabled = !b;
-  $('viewsGo').disabled = b; $('viewsStop').disabled = !b;
   $('dot').classList.toggle('on', b);
   $('lbl').textContent = b ? 'running' : 'idle';
 }
@@ -186,7 +160,6 @@ async function poll(){
   }, 700);
 }
 
-// ENGAGE
 $('go').onclick = async () => {
   $('err').textContent = '';
   const body = { url: $('videoUrl').value.trim(), action: $('action').value, limit: parseInt($('limit').value) || 20 };
@@ -199,7 +172,6 @@ $('go').onclick = async () => {
 };
 $('stop').onclick = async () => { await fetch('/api/stop', {method:'POST'}); };
 
-// CREATE
 $('createGo').onclick = async () => {
   $('createErr').textContent = '';
   const count = parseInt($('count').value) || 1;
@@ -211,7 +183,14 @@ $('createGo').onclick = async () => {
 };
 $('createStop').onclick = async () => { await fetch('/api/stop', {method:'POST'}); };
 
-// PROBE SOLVER
+$('resetJob').onclick = async () => {
+  await fetch('/api/reset', {method:'POST'});
+  busy(false);
+  polling && clearInterval(polling);
+  polling = null;
+  $('logs').textContent += '\n[reset manual]';
+};
+
 $('probeGo').onclick = async () => {
   $('probeErr').textContent = '';
   $('probeOut').classList.add('hidden');
@@ -227,41 +206,6 @@ $('probeGo').onclick = async () => {
   $('probeGo').disabled = false;
 };
 
-// VIEWS
-$('viewsGo').onclick = async () => {
-  $('viewsErr').textContent = '';
-  const body = {
-    url: $('viewsUrl').value.trim(),
-    target: parseInt($('viewsTarget').value) || 100,
-    workers: parseInt($('viewsWorkers').value) || 100
-  };
-  if(!body.url){ $('viewsErr').textContent = 'poné una url o id'; return; }
-  busy(true);
-  try{
-    const r = await fetch('/api/views', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const j = await r.json();
-    if(!r.ok){ $('viewsErr').textContent = j.error || 'error'; busy(false); return; }
-    poll();
-  }catch(e){ $('viewsErr').textContent = String(e); busy(false); }
-};
-$('viewsStop').onclick = async () => { await fetch('/api/stop', {method:'POST'}); };
-
-$('viewsProbe').onclick = async () => {
-  $('viewsErr').textContent = '';
-  $('viewsProbeOut').classList.add('hidden');
-  const url = $('viewsUrl').value.trim();
-  if(!url){ $('viewsErr').textContent = 'poné una url o id'; return; }
-  $('viewsProbe').disabled = true;
-  try{
-    const r = await fetch('/api/probe-views', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});
-    const j = await r.json();
-    $('viewsProbeOut').textContent = JSON.stringify(j, null, 2);
-    $('viewsProbeOut').classList.remove('hidden');
-  }catch(e){ $('viewsErr').textContent = String(e); }
-  $('viewsProbe').disabled = false;
-};
-
-// COPY LOGS
 async function copyText(text, btn){
   try{
     if(navigator.clipboard && window.isSecureContext){ await navigator.clipboard.writeText(text); }
