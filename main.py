@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, asyncio, csv, itertools, json, os, random, re, string, sys, threading, time
+import argparse, asyncio, csv, itertools, json, os, random, re, string, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +15,7 @@ try:
 except Exception:
     HAS_PLAYWRIGHT = False
 
+# ── Solvers locales (sin API key) ──────────────────────────────
 try:
     from tiktok_rotate_captcha import RotateCaptchaSolver, captcha_present
     HAS_ROTATE = True
@@ -22,11 +23,35 @@ except Exception:
     HAS_ROTATE = False
 
 try:
-    from cloudflare_challenge_solver import turnstile
+    from cloudflare_challenge_solver import turnstile as cf_turnstile
     HAS_CF = True
 except Exception:
     HAS_CF = False
 
+try:
+    from capsnap import solve as capsnap_solve
+    HAS_CAPSNAP = True
+except Exception:
+    HAS_CAPSNAP = False
+
+try:
+    from stealthhttp import identify
+    HAS_STEALTHHTTP = True
+except Exception:
+    HAS_STEALTHHTTP = False
+
+try:
+    from cloudflare_skip import solve as cf_skip_solve
+    HAS_CF_SKIP = True
+except Exception:
+    HAS_CF_SKIP = False
+
+# Servicios HTTP locales (se inician en server.py si están presentes)
+UNIVERSAL_URL = os.getenv("UNIVERSAL_SOLVER_URL", "http://127.0.0.1:5050")
+THUONGA_URL = os.getenv("THUONGA_SOLVER_URL", "http://127.0.0.1:5000")
+CLOUDFLARE_HTTP_URL = os.getenv("CLOUDFLARE_SOLVER_URL", "http://127.0.0.1:8191")
+
+# ── Configuración general ──────────────────────────────────────
 ACCOUNTS_CSV = Path("accounts.csv")
 PROXIES_FILE = Path("proxies.txt")
 FALLBACK_DOMAINS = ["web-library.net", "mail.tm", "inbox.testmail.app"]
@@ -73,6 +98,7 @@ MOBILE_UA = (
     "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 )
 
+# ── Utilidades ─────────────────────────────────────────────────
 def rand_str(n=12, digits=True):
     chars = string.ascii_letters + (string.digits if digits else "")
     return "".join(random.choice(chars) for _ in range(n))
@@ -130,6 +156,7 @@ def resolve_video_id(text: str) -> str:
         raise ValueError("couldn't extract video id")
     return m.group(1)
 
+# ── Device / ViewSender ────────────────────────────────────────
 @dataclass(frozen=True)
 class Device:
     did: str; iid: str; model: str; brand: str; os_version: str; channel: str; user_agent: str; region: str
@@ -226,8 +253,7 @@ class ViewSender:
         self.last_ok = bool(r.status_code == 200 and accepted)
         return self.last_ok
 
-
-# ── EmailManager: rota mail.tm, Guerrilla, 10minutemail, temp-mail.org ──
+# ── EmailManager (rotación de proveedores) ─────────────────────
 class EmailManager:
     def __init__(self):
         self.providers = ["mail.tm", "guerrilla", "10minutemail", "tempmail"]
@@ -241,7 +267,6 @@ class EmailManager:
     def _backoff(self, seconds=6):
         time.sleep(seconds + random.uniform(0, 3))
 
-    # mail.tm
     def _create_mail_tm(self):
         s = requests.Session()
         domains = s.get("https://api.mail.tm/domains", timeout=15).json().get("hydra:member") or []
@@ -262,7 +287,6 @@ class EmailManager:
         self._extra["mail_tm_base"] = "https://api.mail.tm"
         return addr, "ok"
 
-    # Guerrilla Mail
     def _create_guerrilla(self):
         s = requests.Session()
         r = s.get("https://api.guerrillamail.com/ajax.php?f=get_email_address&lang=en&site=guerrillamail.com", timeout=15)
@@ -277,7 +301,6 @@ class EmailManager:
         self._extra["guerrilla_sid"] = sid
         return addr, "ok"
 
-    # 10 Minute Mail (api.10minutemail.com)
     def _create_10minutemail(self):
         s = requests.Session()
         r = s.post("https://api.10minutemail.com/session/address", timeout=15)
@@ -292,7 +315,6 @@ class EmailManager:
         self._session = s
         return addr, "ok"
 
-    # temp-mail.org (mob2 gateway, sin API key)
     def _create_tempmail(self):
         s = requests.Session()
         r = s.post("https://mob2.temp-mail.org/mailbox", timeout=15)
@@ -350,11 +372,10 @@ class EmailManager:
                     sid = self._extra.get("guerrilla_sid")
                     r = self._session.get(f"https://api.guerrillamail.com/ajax.php?f=check_email&sid_token={sid}&seq=0", timeout=15)
                     for msg in r.json().get("list", []):
-                        if msg.get("mail_subject") and "verify" in msg["mail_subject"].lower() or True:
-                            body = self._session.get(f"https://api.guerrillamail.com/ajax.php?f=fetch_email&sid_token={sid}&email_id={msg['mail_id']}", timeout=15).json()
-                            text = body.get("mail_body", "")
-                            m = re.search(r"\b(\d{6})\b", text)
-                            if m: return m.group(1)
+                        body = self._session.get(f"https://api.guerrillamail.com/ajax.php?f=fetch_email&sid_token={sid}&email_id={msg['mail_id']}", timeout=15).json()
+                        text = body.get("mail_body", "")
+                        m = re.search(r"\b(\d{6})\b", text)
+                        if m: return m.group(1)
                 elif self.provider_name == "10minutemail":
                     r = self._session.get("https://api.10minutemail.com/messages", timeout=15)
                     if r.ok:
@@ -375,59 +396,124 @@ class EmailManager:
             time.sleep(4)
         return None
 
-
-# ── Solvers de captcha (locales, sin API key ni SOLVER_URL) ────
-async def solve_captcha(page: Page) -> bool:
-    if HAS_ROTATE:
-        try:
-            if await captcha_present(page):
-                solver = RotateCaptchaSolver(attempts=3)
-                if await solver.solve(page):
-                    return True
-        except Exception:
-            pass
-    if HAS_CF:
-        try:
-            token = turnstile(page.url)
-            if token:
-                await page.evaluate("""(t)=>{const el=document.querySelector('input[name="captcha_token"], input[name="cf-turnstile-response"]'); if(el) el.value=t;}""", token)
-                return True
-        except Exception:
-            pass
+# ── Registro de solvers (auto-descubrimiento) ──────────────────
+# Cada entrada: name, label, available, callable (async o sync)
+async def _solve_tiktok_rotate(page: Page) -> bool:
+    if not HAS_ROTATE: return False
+    try:
+        if await captcha_present(page):
+            solver = RotateCaptchaSolver(attempts=3)
+            return await solver.solve(page)
+    except Exception:
+        pass
     return False
 
-def probe_solver(solver_type: str, url: str, sitekey: str = "") -> Dict:
-    token = None; error = None
-    if solver_type == "cloudflare":
-        if not HAS_CF:
-            return {"ok": False, "token": None, "error": "cloudflare-challenge-solver no instalado"}
-        try:
-            token = turnstile(url)
-        except Exception as e: error = str(e)
-    elif solver_type == "tiktok_rotate":
-        if not HAS_ROTATE:
-            return {"ok": False, "token": None, "error": "tiktok-rotate-captcha no instalado"}
-        async def _probe():
-            async with async_playwright() as pw:
-                browser = await pw.chromium.launch(headless=True, args=["--no-sandbox"])
-                ctx = await browser.new_context(user_agent=MOBILE_UA)
-                page = await ctx.new_page()
-                await page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                solver = RotateCaptchaSolver(attempts=3)
-                solved = await solver.solve(page) if await captcha_present(page) else False
-                await ctx.close(); await browser.close()
-                return solved
-        try:
-            loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop)
-            solved = loop.run_until_complete(_probe()); loop.close()
-            token = "solved" if solved else None
-            if not solved: error = "captcha no resuelto o no presente"
-        except Exception as e: error = str(e)
-    else:
-        return {"ok": False, "token": None, "error": "tipo inválido (usa tiktok_rotate o cloudflare)"}
-    return {"ok": bool(token), "token": token, "error": error}
+async def _solve_cloudflare_turnstile(url: str) -> Optional[str]:
+    if not HAS_CF: return None
+    try:
+        r = cf_turnstile(url)
+        return r.get("token") if isinstance(r, dict) else r
+    except Exception:
+        return None
 
+async def _solve_universal_http(url: str) -> Optional[str]:
+    try:
+        r = requests.post(f"{UNIVERSAL_URL.rstrip('/')}/solve-auto", json={"url": url}, timeout=90)
+        if r.ok:
+            return r.json().get("token")
+    except Exception:
+        pass
+    return None
 
+async def _solve_thuonga_http(url: str) -> Optional[str]:
+    try:
+        r = requests.post(f"{THUONGA_URL.rstrip('/')}/solve", json={"url": url}, timeout=90)
+        if r.ok:
+            data = r.json()
+            return data.get("token") or data.get("solution")
+    except Exception:
+        pass
+    return None
+
+async def _solve_capsnap(page: Page) -> bool:
+    if not HAS_CAPSNAP: return False
+    try:
+        # capsnap es OCR genérico; se usa como fallback para slider si hay imagen
+        img = await page.screenshot()
+        result = capsnap_solve(img)
+        return bool(result)
+    except Exception:
+        return False
+
+async def _solve_stealthhttp(url: str) -> Optional[str]:
+    if not HAS_STEALTHHTTP: return None
+    try:
+        ident = identify(url)
+        if ident:
+            # stealthhttp puede resolver algunos tipos; aquí solo identificamos
+            return None
+    except Exception:
+        return None
+    return None
+
+SOLVER_REGISTRY = [
+    {"name": "tiktok_rotate",   "label": "TikTok Rotate (Playwright local)", "available": HAS_ROTATE,    "fn": _solve_tiktok_rotate,   "need_url": False},
+    {"name": "cloudflare",      "label": "Cloudflare Turnstile (local)",     "available": HAS_CF,        "fn": _solve_cloudflare_turnstile, "need_url": True},
+    {"name": "universal_http",  "label": "Universal HTTP (hCaptcha/reCAPTCHA/ALTCHA)", "available": True, "fn": _solve_universal_http, "need_url": True},
+    {"name": "thuonga_http",    "label": "Thuonga Slide (HTTP local)",       "available": True,        "fn": _solve_thuonga_http,    "need_url": True},
+    {"name": "capsnap",         "label": "CapSnap OCR (fallback)",           "available": HAS_CAPSNAP,   "fn": _solve_capsnap,         "need_url": False},
+    {"name": "stealthhttp",     "label": "StealthHTTP (identificación)",     "available": HAS_STEALTHHTTP,"fn": _solve_stealthhttp,     "need_url": True},
+]
+
+def get_available_solvers() -> List[Dict]:
+    return [s for s in SOLVER_REGISTRY if s["available"]]
+
+async def solve_captcha(page: Page) -> bool:
+    """Intenta todos los solvers disponibles en orden."""
+    for solver in get_available_solvers():
+        try:
+            if solver["name"] == "tiktok_rotate":
+                if await solver["fn"](page):
+                    return True
+            elif solver["need_url"]:
+                token = await solver["fn"](page.url)
+                if token:
+                    await page.evaluate("""(t)=>{const el=document.querySelector('input[name="captcha_token"], input[name="cf-turnstile-response"]'); if(el) el.value=t;}""", token)
+                    return True
+            else:
+                if await solver["fn"](page):
+                    return True
+        except Exception:
+            continue
+    return False
+
+def probe_solver(solver_name: str, url: str) -> Dict:
+    """Prueba un solver específico desde la UI."""
+    for solver in SOLVER_REGISTRY:
+        if solver["name"] == solver_name and solver["available"]:
+            try:
+                if solver_name in ("tiktok_rotate", "capsnap"):
+                    # Necesitan página; usamos Playwright para abrir la URL
+                    async def _run():
+                        async with async_playwright() as pw:
+                            browser = await pw.chromium.launch(headless=True, args=["--no-sandbox"])
+                            ctx = await browser.new_context(user_agent=MOBILE_UA)
+                            page = await ctx.new_page()
+                            await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                            ok = await solver["fn"](page)
+                            await ctx.close(); await browser.close()
+                            return ok
+                    loop = asyncio.new_event_loop(); asyncio.set_event_loop(loop)
+                    ok = loop.run_until_complete(_run()); loop.close()
+                    return {"ok": bool(ok), "token": "solved" if ok else None, "error": None if ok else "no resuelto"}
+                else:
+                    token = asyncio.run(solver["fn"](url))
+                    return {"ok": bool(token), "token": token, "error": None if token else "sin token"}
+            except Exception as e:
+                return {"ok": False, "token": None, "error": str(e)}
+    return {"ok": False, "token": None, "error": "solver no disponible"}
+
+# ── Playwright: launch y creación de cuentas ───────────────────
 async def _launch(pw):
     return await pw.chromium.launch(headless=True, args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--disable-blink-features=AutomationControlled"])
 
@@ -453,34 +539,82 @@ async def create_accounts(job, count: int):
             page = await ctx.new_page()
             try:
                 await page.goto("https://www.tiktok.com/signup/phone-or-email/email", wait_until="domcontentloaded", timeout=60000)
-                # Forzar "Use email instead" si aparece
+
+                # 1) Forzar "Use email instead" si aparece
                 try:
-                    use_email = await page.wait_for_selector('button:has-text("Use email instead"), a:has-text("Use email instead"), div:has-text("Use email instead")', timeout=6000)
-                    if use_email: await use_email.click(); await page.wait_for_timeout(1500)
-                except Exception: pass
-                await page.wait_for_selector('input[type="email"], input[name="email"], input[autocomplete="email"]', timeout=25000, state="visible")
-                await page.fill('input[type="email"], input[name="email"], input[autocomplete="email"]', email)
-                await page.wait_for_selector('input[autocomplete="new-password"], input[type="password"], input[name="password"]', timeout=25000, state="visible")
-                await page.fill('input[autocomplete="new-password"], input[type="password"], input[name="password"]', password)
+                    use_email = await page.wait_for_selector(
+                        'a:has-text("Use email instead"), button:has-text("Use email instead"), '
+                        'div:has-text("Use email instead")',
+                        timeout=6000
+                    )
+                    if use_email:
+                        await use_email.click()
+                        await page.wait_for_timeout(1500)
+                except Exception:
+                    pass
+
+                # 2) Esperar y rellenar email
+                await page.wait_for_selector(
+                    'input[type="email"], input[name="email"], input[autocomplete="email"]',
+                    timeout=25000, state="visible"
+                )
+                await page.fill(
+                    'input[type="email"], input[name="email"], input[autocomplete="email"]',
+                    email
+                )
+
+                # 3) Hacer clic en "Next" para avanzar a la pantalla de contraseña
+                try:
+                    next_btn = await page.wait_for_selector(
+                        'button:has-text("Next"), button:has-text("Continue"), '
+                        'button[type="submit"], button[data-e2e="send-code-button"]',
+                        timeout=8000
+                    )
+                    if next_btn:
+                        await next_btn.click()
+                        await page.wait_for_timeout(2000)
+                except Exception:
+                    pass
+
+                # 4) AHORA esperar contraseña
+                await page.wait_for_selector(
+                    'input[autocomplete="new-password"], input[type="password"], input[name="password"]',
+                    timeout=25000, state="visible"
+                )
+                await page.fill(
+                    'input[autocomplete="new-password"], input[type="password"], input[name="password"]',
+                    password
+                )
+
+                # Username (puede no existir en todas las variantes)
                 try:
                     await page.fill('input[name="username"], input[placeholder*="Username"]', username, timeout=5000)
-                except Exception: pass
+                except Exception:
+                    pass
+
+                # Fecha de nacimiento
                 selects = await page.query_selector_all("select")
                 if len(selects) >= 3:
                     await selects[0].select_option(str(m)); await selects[1].select_option(str(d)); await selects[2].select_option(str(y))
+
+                # Captcha
                 if await page.query_selector('iframe[src*="captcha"]') or await page.query_selector('[class*="captcha"]'):
                     solved = await solve_captcha(page)
                     if not solved:
                         job.log(f"[{i+1}/{count}] captcha sin resolver, esperando 25s")
                         await page.wait_for_timeout(25000)
+
                 await page.click('button[type="submit"]')
                 await page.wait_for_timeout(4000)
+
+                # Verificación por email
                 if await page.query_selector("text=Verify") or await page.query_selector("text=verification"):
                     code = tm.wait_code(timeout=120)
                     if code:
                         inputs = await page.query_selector_all('input[type="text"]')
                         if inputs:
                             await inputs[0].fill(code); await page.click('button[type="submit"]'); await page.wait_for_timeout(3000)
+
                 cookies = await ctx.cookies()
                 sid = next((c["value"] for c in cookies if c["name"] == "sessionid"), "")
                 save_account({"email": email, "password": password, "username": username, "sessionid": sid, "created_at": time.strftime("%Y-%m-%d %H:%M:%S")})
@@ -491,6 +625,7 @@ async def create_accounts(job, count: int):
                 await ctx.close(); await asyncio.sleep(random.uniform(3, 8))
         await browser.close()
 
+# ── Enganche (like/save/share) ─────────────────────────────────
 async def engage_video(job, video_url: str, action: str, limit: int):
     if not HAS_PLAYWRIGHT:
         job.error = "playwright no instalado"; return
@@ -538,6 +673,7 @@ async def engage_video(job, video_url: str, action: str, limit: int):
                 await ctx.close(); await asyncio.sleep(random.uniform(4, 10))
         await browser.close()
 
+# ── Job genérico ───────────────────────────────────────────────
 class FarmJob:
     def __init__(self, kind: str, params: Dict):
         self.kind = kind; self.params = params; self.stats = {"sent": 0, "failed": 0}
@@ -564,6 +700,21 @@ class FarmJob:
 
 def start_farm_job(kind: str, params: Dict) -> FarmJob:
     job = FarmJob(kind, params); threading.Thread(target=job.run, daemon=True).start(); return job
+
+# ── Probe de vistas y helpers ──────────────────────────────────
+def probe_request(vid: str, delta_field: str = "play_delta") -> Dict:
+    pool = DevicePool(1); sender = ViewSender(pool, sessions=1); ok = sender.send(vid, delta_field)
+    return {
+        "vid": vid, "delta_field": delta_field, "status": sender.last_status,
+        "ok_status_code_0": ok, "tt_status_code": sender.last_tt_status, "tt_status_msg": sender.last_tt_msg,
+        "content_type": sender.last_content_type or "", "body_preview": sender.last_body or "",
+        "url": sender.last_url, "host": sender.last_host, "mode": "unsigned-legacy", "build": sender.last_build,
+        "device": {
+            "device_id": sender.last_device.did if sender.last_device else None,
+            "iid": sender.last_device.iid if sender.last_device else None,
+            "device_type": sender.last_device.model if sender.last_device else None,
+        } if sender.last_device else None,
+    }
 
 def generate_devices(amount: int) -> list:
     amount = max(1, min(5000, int(amount)))
