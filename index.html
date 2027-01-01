@@ -39,9 +39,14 @@
   .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);padding:6px 12px;border-radius:99px;background:rgba(255,255,255,.05);border:1px solid var(--border)}
   .dot{width:7px;height:7px;border-radius:50%;background:#555}
   .dot.on{background:var(--ok);box-shadow:0 0 10px var(--ok)}
-  pre.out{margin-top:12px;padding:12px;border-radius:14px;background:rgba(0,0,0,.45);border:1px solid var(--border);font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#c9c9d4;max-height:260px;overflow:auto;white-space:pre-wrap}
+  pre.out{margin-top:12px;padding:12px;border-radius:14px;background:rgba(0,0,0,.45);border:1px solid var(--border);font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#c9c9d4;max-height:280px;overflow:auto;white-space:pre-wrap;user-select:text}
   .err{color:var(--bad);font-size:12px;margin-top:8px;min-height:16px}
   .hidden{display:none}
+  .logbar{display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:10px}
+  .logbar .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+  .copybtn{padding:8px 14px;border-radius:12px;border:1px solid var(--border);background:var(--glass-strong);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;flex:0 0 auto}
+  .copybtn:active{transform:scale(.96)}
+  .copybtn.done{color:var(--ok);border-color:rgba(52,211,153,.35)}
   @media(max-width:520px){.row{grid-template-columns:1fr}}
 </style>
 </head>
@@ -114,6 +119,11 @@
     <div style="margin-top:12px;display:flex;justify-content:space-between">
       <span class="pill"><span class="dot" id="dot"></span><span id="lbl">idle</span></span>
       <span class="pill" id="kindLbl">—</span>
+    </div>
+
+    <div class="logbar">
+      <span class="lbl">logs</span>
+      <button class="copybtn" id="copyLogs">copiar logs</button>
     </div>
     <pre class="out" id="logs">(logs)</pre>
   </div>
@@ -197,6 +207,35 @@ $('probeGo').onclick = async () => {
     $('probeOut').classList.remove('hidden');
   }catch(e){ $('probeErr').textContent = String(e); }
   $('probeGo').disabled = false;
+};
+
+async function copyText(text, btn){
+  try{
+    if(navigator.clipboard && window.isSecureContext){
+      await navigator.clipboard.writeText(text);
+    }else{
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    const old = btn.textContent;
+    btn.textContent = 'copiado ✓';
+    btn.classList.add('done');
+    setTimeout(() => { btn.textContent = old; btn.classList.remove('done'); }, 1500);
+  }catch(e){
+    btn.textContent = 'falló';
+    setTimeout(() => btn.textContent = 'copiar logs', 1500);
+  }
+}
+
+$('copyLogs').onclick = () => {
+  const text = $('logs').textContent || '(sin logs)';
+  copyText(text, $('copyLogs'));
 };
 
 (async () => {
